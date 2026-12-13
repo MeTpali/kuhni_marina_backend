@@ -4,7 +4,7 @@
 -- 1. Создание ENUM типов для скидок (если еще не созданы)
 
 -- Тип скидки
-CREATE TYPE discount_type AS ENUM ('PERCENTAGE', 'FIXED');
+CREATE TYPE discount_type AS ENUM ('PERCENTAGE', 'FIXED', 'FAKE_PERCENTAGE', 'FAKE_FIXED');
 
 -- Область применения скидки
 CREATE TYPE discount_scope AS ENUM ('PRODUCT', 'CATEGORY', 'TYPE', 'ALL');
@@ -69,7 +69,7 @@ CREATE TRIGGER trigger_update_discounts_updated_at
 COMMENT ON TABLE discounts IS 'Таблица скидок на продукты';
 COMMENT ON COLUMN discounts.id IS 'Уникальный идентификатор скидки';
 COMMENT ON COLUMN discounts.name IS 'Название акции/скидки';
-COMMENT ON COLUMN discounts.discount_type IS 'Тип скидки: PERCENTAGE (процентная) или FIXED (фиксированная)';
+COMMENT ON COLUMN discounts.discount_type IS 'Тип скидки: PERCENTAGE, FIXED, FAKE_PERCENTAGE, FAKE_FIXED';
 COMMENT ON COLUMN discounts.value IS 'Значение скидки (процент или сумма)';
 COMMENT ON COLUMN discounts.scope IS 'Область применения: PRODUCT, CATEGORY, TYPE, ALL';
 COMMENT ON COLUMN discounts.campaign_id IS 'ID маркетинговой акции, к которой относится скидка';

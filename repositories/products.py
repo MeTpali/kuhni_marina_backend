@@ -1,8 +1,9 @@
 from typing import List, Optional, Tuple
 import logging
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import select, func, and_, or_, exists
+from sqlalchemy import select, func, and_, or_, desc, asc, cast, Numeric
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -10,17 +11,64 @@ from core.models.products import Product, ProductType
 from core.models.product_images import ProductImage
 from core.models.product_attributes import ProductAttribute
 from core.models.categories import Category
-from core.models.attributes import Attribute
-from core.models.discounts import Discount, DiscountScope
+from core.models.attributes import Attribute, AttributeFilterType
 from core.schemas.products import ProductCreateRequest, ProductUpdateRequest
 from core.utils.slug import generate_unique_slug
+from core.activity import current_moment, product_has_effective_discount_exists
 
 logger = logging.getLogger(__name__)
+
+_NUMERIC_VALUE_PATTERN = r"^-?[0-9]+(\.[0-9]+)?$"
 
 
 class ProductRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
+
+    @staticmethod
+    def _attribute_filter_conditions(attribute_filters: List[dict]) -> List:
+        """
+        Условия по атрибутам:
+        - checkbox: {"attribute_id": 1, "value": "..."}
+        - range: {"attribute_id": 1, "min": 2000, "max": 3500}
+        """
+        conditions = []
+        for attr_filter in attribute_filters:
+            attr_id = attr_filter.get("attribute_id")
+            if not attr_id:
+                continue
+
+            attr_value = attr_filter.get("value")
+            attr_min = attr_filter.get("min")
+            attr_max = attr_filter.get("max")
+
+            if attr_value is not None and str(attr_value) != "":
+                subquery = select(ProductAttribute.product_id).where(
+                    and_(
+                        ProductAttribute.attribute_id == attr_id,
+                        ProductAttribute.value == str(attr_value),
+                    )
+                )
+                conditions.append(Product.id.in_(subquery))
+                continue
+
+            if attr_min is None and attr_max is None:
+                continue
+
+            numeric_value = cast(ProductAttribute.value, Numeric)
+            range_conds = [
+                ProductAttribute.attribute_id == attr_id,
+                ProductAttribute.value.regexp_match(_NUMERIC_VALUE_PATTERN),
+            ]
+            if attr_min is not None:
+                range_conds.append(numeric_value >= attr_min)
+            if attr_max is not None:
+                range_conds.append(numeric_value <= attr_max)
+
+            subquery = select(ProductAttribute.product_id).where(and_(*range_conds))
+            conditions.append(Product.id.in_(subquery))
+
+        return conditions
 
     async def get_product_catalog(
         self,
@@ -105,6 +153,8 @@ class ProductRepository:
         apply_attribute_filter: bool = True,
     ):
         """Применить фильтры каталога к запросу. Флаги apply_* позволяют исключить категории/атрибуты для фасетов."""
+        if campaign_id is not None and has_discount is None:
+            has_discount = True
         if not include_inactive:
             query = query.where(Product.is_active.is_(True))
         if apply_category_filter and category_ids:
@@ -114,31 +164,12 @@ class ProductRepository:
         if is_new is not None:
             query = query.where(Product.is_new.is_(is_new))
         if has_discount is not None:
-            now = datetime.now()
-            discount_conditions = [
-                Discount.is_active.is_(True),
-                Discount.start_date <= now,
-                Discount.end_date >= now,
-                or_(
-                    Discount.scope == DiscountScope.ALL,
-                    and_(
-                        Discount.scope == DiscountScope.PRODUCT,
-                        Discount.product_id == Product.id,
-                    ),
-                    and_(
-                        Discount.scope == DiscountScope.CATEGORY,
-                        Discount.category_id == Product.category_id,
-                    ),
-                    and_(
-                        Discount.scope == DiscountScope.TYPE,
-                        Discount.product_type == Product.type,
-                    ),
-                ),
-            ]
-            if campaign_id is not None:
-                discount_conditions.append(Discount.campaign_id == campaign_id)
-
-            discount_exists = exists().where(and_(*discount_conditions))
+            now = current_moment()
+            discount_exists = product_has_effective_discount_exists(
+                now=now,
+                campaign_id=campaign_id,
+                real_only=campaign_id is None,
+            )
             if has_discount:
                 query = query.where(discount_exists)
             else:
@@ -155,18 +186,7 @@ class ProductRepository:
                 )
             )
         if apply_attribute_filter and attribute_filters:
-            attribute_conditions = []
-            for attr_filter in attribute_filters:
-                attr_id = attr_filter.get("attribute_id")
-                attr_value = attr_filter.get("value")
-                if attr_id and attr_value:
-                    subquery = select(ProductAttribute.product_id).where(
-                        and_(
-                            ProductAttribute.attribute_id == attr_id,
-                            ProductAttribute.value == attr_value,
-                        )
-                    )
-                    attribute_conditions.append(Product.id.in_(subquery))
+            attribute_conditions = self._attribute_filter_conditions(attribute_filters)
             if attribute_conditions:
                 query = query.where(and_(*attribute_conditions))
         return query
@@ -222,13 +242,14 @@ class ProductRepository:
         campaign_id: Optional[int] = None,
         product_type: Optional[ProductType] = None,
         search_query: Optional[str] = None,
-    ) -> List[Tuple[int, str, Optional[str], str, int]]:
+    ) -> List[dict]:
         """
-        Фасет атрибутов: выборка без attribute_filters (category_ids и остальное применяются).
-        Возвращает список (attribute_id, attribute_name, unit, value, count).
+        Фасет атрибутов: выборка без attribute_filters.
+        CHECKBOX → values с count; RANGE → min/max.
         """
-        # Подзапрос: product_id, удовлетворяющие фильтрам (без атрибутов)
         subq = select(Product.id)
+        if campaign_id is not None and has_discount is None:
+            has_discount = True
         if not include_inactive:
             subq = subq.where(Product.is_active.is_(True))
         if category_ids:
@@ -238,22 +259,12 @@ class ProductRepository:
         if is_new is not None:
             subq = subq.where(Product.is_new.is_(is_new))
         if has_discount is not None:
-            now = datetime.now()
-            discount_conditions = [
-                Discount.is_active.is_(True),
-                Discount.start_date <= now,
-                Discount.end_date >= now,
-                or_(
-                    Discount.scope == DiscountScope.ALL,
-                    and_(Discount.scope == DiscountScope.PRODUCT, Discount.product_id == Product.id),
-                    and_(Discount.scope == DiscountScope.CATEGORY, Discount.category_id == Product.category_id),
-                    and_(Discount.scope == DiscountScope.TYPE, Discount.product_type == Product.type),
-                ),
-            ]
-            if campaign_id is not None:
-                discount_conditions.append(Discount.campaign_id == campaign_id)
-
-            discount_exists = exists().where(and_(*discount_conditions))
+            now = current_moment()
+            discount_exists = product_has_effective_discount_exists(
+                now=now,
+                campaign_id=campaign_id,
+                real_only=campaign_id is None,
+            )
             subq = subq.where(discount_exists if has_discount else ~discount_exists)
         if product_type is not None:
             type_val = product_type.value if hasattr(product_type, "value") else product_type
@@ -263,27 +274,80 @@ class ProductRepository:
             subq = subq.where(or_(Product.name.ilike(q), Product.description.ilike(q)))
         subq = subq.subquery()
 
-        query = (
+        facets: dict[int, dict] = {}
+
+        checkbox_query = (
             select(
                 ProductAttribute.attribute_id,
                 Attribute.name.label("attr_name"),
                 Attribute.unit,
+                Attribute.filter_type,
                 ProductAttribute.value,
                 func.count(ProductAttribute.product_id.distinct()).label("cnt"),
             )
             .select_from(ProductAttribute)
             .join(Attribute, ProductAttribute.attribute_id == Attribute.id)
             .where(ProductAttribute.product_id.in_(subq))
+            .where(Attribute.filter_type == AttributeFilterType.CHECKBOX)
             .group_by(
                 ProductAttribute.attribute_id,
                 Attribute.name,
                 Attribute.unit,
+                Attribute.filter_type,
                 ProductAttribute.value,
             )
         )
-        result = await self.session.execute(query)
-        rows = result.all()
-        return [(r.attribute_id, r.attr_name, r.unit, r.value, r.cnt) for r in rows]
+        checkbox_rows = (await self.session.execute(checkbox_query)).all()
+        for row in checkbox_rows:
+            item = facets.setdefault(
+                row.attribute_id,
+                {
+                    "attribute_id": row.attribute_id,
+                    "attribute_name": row.attr_name,
+                    "unit": row.unit,
+                    "filter_type": AttributeFilterType.CHECKBOX,
+                    "values": [],
+                    "min": None,
+                    "max": None,
+                },
+            )
+            item["values"].append({"value": row.value, "count": row.cnt})
+
+        numeric_value = cast(ProductAttribute.value, Numeric)
+        range_query = (
+            select(
+                ProductAttribute.attribute_id,
+                Attribute.name.label("attr_name"),
+                Attribute.unit,
+                Attribute.filter_type,
+                func.min(numeric_value).label("min_val"),
+                func.max(numeric_value).label("max_val"),
+            )
+            .select_from(ProductAttribute)
+            .join(Attribute, ProductAttribute.attribute_id == Attribute.id)
+            .where(ProductAttribute.product_id.in_(subq))
+            .where(Attribute.filter_type == AttributeFilterType.RANGE)
+            .where(ProductAttribute.value.regexp_match(_NUMERIC_VALUE_PATTERN))
+            .group_by(
+                ProductAttribute.attribute_id,
+                Attribute.name,
+                Attribute.unit,
+                Attribute.filter_type,
+            )
+        )
+        range_rows = (await self.session.execute(range_query)).all()
+        for row in range_rows:
+            facets[row.attribute_id] = {
+                "attribute_id": row.attribute_id,
+                "attribute_name": row.attr_name,
+                "unit": row.unit,
+                "filter_type": AttributeFilterType.RANGE,
+                "values": [],
+                "min": Decimal(str(row.min_val)) if row.min_val is not None else None,
+                "max": Decimal(str(row.max_val)) if row.max_val is not None else None,
+            }
+
+        return list(facets.values())
 
     async def get_product_search_suggestions(
         self,
@@ -371,19 +435,7 @@ class ProductRepository:
 
         # Фильтр по атрибутам
         if attribute_filters:
-            attribute_conditions = []
-            for attr_filter in attribute_filters:
-                attr_id = attr_filter.get("attribute_id")
-                attr_value = attr_filter.get("value")
-                if attr_id and attr_value:
-                    subquery = select(ProductAttribute.product_id).where(
-                        and_(
-                            ProductAttribute.attribute_id == attr_id,
-                            ProductAttribute.value == attr_value,
-                        )
-                    )
-                    attribute_conditions.append(Product.id.in_(subquery))
-
+            attribute_conditions = self._attribute_filter_conditions(attribute_filters)
             if attribute_conditions:
                 query = query.where(and_(*attribute_conditions))
 
@@ -419,6 +471,32 @@ class ProductRepository:
             logger.warning("Product with id %s not found", product_id)
         return product
 
+    async def get_product_by_slug(
+        self, slug: str, include_inactive: bool = False
+    ) -> Optional[Product]:
+        """
+        Получить продукт по slug с категорией, атрибутами и изображениями.
+        """
+        logger.info(
+            "Fetching product with slug '%s' (include_inactive=%s)", slug, include_inactive
+        )
+        query = (
+            select(Product)
+            .options(
+                selectinload(Product.category),
+                selectinload(Product.images),
+                selectinload(Product.attributes).selectinload(ProductAttribute.attribute),
+            )
+            .where(Product.slug == slug)
+        )
+        if not include_inactive:
+            query = query.where(Product.is_active.is_(True))
+        result = await self.session.execute(query)
+        product = result.scalar_one_or_none()
+        if product is None:
+            logger.warning("Product with slug '%s' not found", slug)
+        return product
+
     async def generate_unique_slug(self, text: str, exclude_id: Optional[int] = None) -> str:
         """
         Генерирует уникальный slug для продукта.
@@ -443,6 +521,7 @@ class ProductRepository:
             slug=slug,
             category_id=request.category_id,
             description=request.description,
+            content_markdown=request.content_markdown,
             price=request.price,
             is_new=request.is_new,
             is_hit=request.is_hit,
@@ -507,7 +586,9 @@ class ProductRepository:
             product.category_id = request.category_id
         if request.description is not None:
             product.description = request.description
-        if request.price is not None:
+        if request.content_markdown is not None:
+            product.content_markdown = request.content_markdown
+        if "price" in request.model_fields_set:
             product.price = request.price
         if request.is_new is not None:
             product.is_new = request.is_new

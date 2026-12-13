@@ -1,6 +1,6 @@
 """
 Загрузка файлов в Yandex Cloud Object Storage (S3-совместимый API).
-Структура бакета: products/{product_id}/{filename}, projects/{project_id}/{filename},
+Структура бакета: products/{product_id}/{filename},
 banners/, campaigns/, categories/ для общих изображений.
 """
 import logging
@@ -89,36 +89,6 @@ def upload_product_image(
     logger.info("Uploaded product image to %s", url)
     return url
 
-
-def upload_project_image(
-    project_id: int,
-    file_bytes: bytes,
-    content_type: Optional[str] = None,
-    original_filename: Optional[str] = None,
-) -> str:
-    """
-    Загружает изображение проекта в бакет: projects/{project_id}/{uuid}.{ext}.
-    Возвращает публичный URL файла.
-    """
-    if len(file_bytes) > MAX_FILE_SIZE:
-        raise ValueError(f"Размер файла не должен превышать {MAX_FILE_SIZE // (1024*1024)} МБ")
-    if content_type and content_type.split(";")[0].strip().lower() not in ALLOWED_IMAGE_TYPES:
-        raise ValueError(f"Допустимые типы: {', '.join(ALLOWED_IMAGE_TYPES)}")
-
-    ext = _extension_from_filename(original_filename) or _extension_from_content_type(content_type)
-    safe_ext = ext if ext in ("jpg", "jpeg", "png", "gif", "webp") else "jpg"
-    key = f"projects/{project_id}/{uuid.uuid4().hex}.{safe_ext}"
-
-    client = _get_client()
-    client.put_object(
-        Bucket=settings.YC_STORAGE,
-        Key=key,
-        Body=file_bytes,
-        ContentType=content_type or "image/jpeg",
-    )
-    url = f"{YC_ENDPOINT}/{settings.YC_STORAGE}/{key}"
-    logger.info("Uploaded project image to %s", url)
-    return url
 
 
 def _upload_image_to_folder(

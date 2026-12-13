@@ -4,6 +4,7 @@ from math import ceil
 from fastapi import HTTPException, status
 
 from repositories.campaigns import CampaignRepository
+from repositories.products import ProductRepository
 from core.schemas.campaigns import (
     CampaignCreateRequest,
     CampaignUpdateRequest,
@@ -16,8 +17,31 @@ logger = logging.getLogger(__name__)
 
 
 class CampaignService:
-    def __init__(self, repository: CampaignRepository):
+    def __init__(
+        self,
+        repository: CampaignRepository,
+        product_repository: ProductRepository,
+    ):
         self.repository = repository
+        self.product_repository = product_repository
+
+    def _to_campaign_response(self, campaign, message: str | None = None) -> CampaignResponse:
+        return CampaignResponse(
+            id=campaign.id,
+            name=campaign.name,
+            slug=campaign.slug,
+            description=campaign.description,
+            banner_image_url=campaign.banner_image_url,
+            landing_url=campaign.landing_url,
+            badge_text=campaign.badge_text,
+            start_date=campaign.start_date,
+            end_date=campaign.end_date,
+            is_active=campaign.is_active,
+            priority=campaign.priority,
+            created_at=campaign.created_at,
+            updated_at=campaign.updated_at,
+            message=message,
+        )
 
     async def get_campaigns(
         self,
@@ -32,22 +56,7 @@ class CampaignService:
         )
 
         items = [
-            CampaignResponse(
-                id=campaign.id,
-                name=campaign.name,
-                slug=campaign.slug,
-                description=campaign.description,
-                banner_image_url=campaign.banner_image_url,
-                landing_url=campaign.landing_url,
-                badge_text=campaign.badge_text,
-                start_date=campaign.start_date,
-                end_date=campaign.end_date,
-                is_active=campaign.is_active,
-                priority=campaign.priority,
-                created_at=campaign.created_at,
-                updated_at=campaign.updated_at,
-                message=None,
-            )
+            self._to_campaign_response(campaign)
             for campaign in campaigns
         ]
 
@@ -68,21 +77,37 @@ class CampaignService:
                 detail=f"Акция с id {campaign_id} не найдена",
             )
 
-        return CampaignResponse(
-            id=campaign.id,
-            name=campaign.name,
-            slug=campaign.slug,
-            description=campaign.description,
-            banner_image_url=campaign.banner_image_url,
-            landing_url=campaign.landing_url,
-            badge_text=campaign.badge_text,
-            start_date=campaign.start_date,
-            end_date=campaign.end_date,
-            is_active=campaign.is_active,
-            priority=campaign.priority,
-            created_at=campaign.created_at,
-            updated_at=campaign.updated_at,
-            message="Акция успешно найдена",
+        return self._to_campaign_response(campaign, message="Акция успешно найдена")
+
+    async def get_campaign_by_slug(self, slug: str) -> CampaignResponse:
+        campaign = await self.repository.get_campaign_by_slug(slug)
+        if not campaign:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Акция со slug '{slug}' не найдена",
+            )
+
+        return await self.get_campaign_by_id(campaign.id)
+
+    async def get_campaigns_by_product_id(self, product_id: int) -> CampaignListResponse:
+        product = await self.product_repository.get_product_by_id(product_id)
+        if not product:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Продукт с id {product_id} не найден",
+            )
+
+        campaigns = await self.repository.get_campaigns_by_product_id(product_id)
+        items = [self._to_campaign_response(campaign) for campaign in campaigns]
+        total = len(items)
+
+        return CampaignListResponse(
+            items=items,
+            total=total,
+            page=1,
+            page_size=total if total > 0 else 1,
+            total_pages=1 if total > 0 else 0,
+            message=f"Список акций для продукта с id {product_id} успешно получен",
         )
 
     async def create_campaign(self, request: CampaignCreateRequest) -> CampaignResponse:
@@ -93,22 +118,7 @@ class CampaignService:
             )
 
         campaign = await self.repository.create_campaign(request)
-        return CampaignResponse(
-            id=campaign.id,
-            name=campaign.name,
-            slug=campaign.slug,
-            description=campaign.description,
-            banner_image_url=campaign.banner_image_url,
-            landing_url=campaign.landing_url,
-            badge_text=campaign.badge_text,
-            start_date=campaign.start_date,
-            end_date=campaign.end_date,
-            is_active=campaign.is_active,
-            priority=campaign.priority,
-            created_at=campaign.created_at,
-            updated_at=campaign.updated_at,
-            message="Акция успешно создана",
-        )
+        return self._to_campaign_response(campaign, message="Акция успешно создана")
 
     async def update_campaign(
         self,
@@ -137,22 +147,7 @@ class CampaignService:
                 detail="Ошибка при обновлении акции",
             )
 
-        return CampaignResponse(
-            id=campaign.id,
-            name=campaign.name,
-            slug=campaign.slug,
-            description=campaign.description,
-            banner_image_url=campaign.banner_image_url,
-            landing_url=campaign.landing_url,
-            badge_text=campaign.badge_text,
-            start_date=campaign.start_date,
-            end_date=campaign.end_date,
-            is_active=campaign.is_active,
-            priority=campaign.priority,
-            created_at=campaign.created_at,
-            updated_at=campaign.updated_at,
-            message="Акция успешно обновлена",
-        )
+        return self._to_campaign_response(campaign, message="Акция успешно обновлена")
 
     async def delete_campaign(self, campaign_id: int) -> CampaignDeleteResponse:
         success = await self.repository.deactivate_campaign(campaign_id)

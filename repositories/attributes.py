@@ -46,6 +46,7 @@ class AttributeRepository:
         attribute = Attribute(
             name=request.name,
             unit=request.unit,
+            filter_type=request.filter_type,
         )
 
         self.session.add(attribute)
@@ -69,6 +70,8 @@ class AttributeRepository:
 
         attribute.name = request.name
         attribute.unit = request.unit
+        if request.filter_type is not None:
+            attribute.filter_type = request.filter_type
 
         await self.session.commit()
         await self.session.refresh(attribute)

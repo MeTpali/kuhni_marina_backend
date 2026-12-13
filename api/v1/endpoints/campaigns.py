@@ -37,6 +37,40 @@ async def get_campaigns(
 
 
 @router.get(
+    "/slug/{campaign_slug}",
+    response_model=CampaignResponse,
+    summary="Получить акцию по slug",
+    description="Возвращает акцию с указанным slug",
+    responses={
+        200: {"description": "Акция найдена"},
+        404: {"description": "Акция не найдена"},
+    },
+)
+async def get_campaign_by_slug(
+    campaign_slug: str,
+    campaign_service: CampaignService = Depends(get_campaign_service),
+):
+    return await campaign_service.get_campaign_by_slug(campaign_slug)
+
+
+@router.get(
+    "/product/{product_id}",
+    response_model=CampaignListResponse,
+    summary="Получить акции по идентификатору продукта",
+    description="Возвращает список акций, в которых участвует указанный продукт",
+    responses={
+        200: {"description": "Акции найдены"},
+        404: {"description": "Продукт не найден"},
+    },
+)
+async def get_campaigns_by_product_id(
+    product_id: int,
+    campaign_service: CampaignService = Depends(get_campaign_service),
+):
+    return await campaign_service.get_campaigns_by_product_id(product_id)
+
+
+@router.get(
     "/{campaign_id}",
     response_model=CampaignResponse,
     summary="Получить акцию по идентификатору",

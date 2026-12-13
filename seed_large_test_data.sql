@@ -1,17 +1,37 @@
 -- Массовое заполнение тестовыми данными (PostgreSQL)
 -- ВНИМАНИЕ: скрипт очищает таблицы через TRUNCATE ... RESTART IDENTITY CASCADE
 -- Запуск: psql -d <db_name> -f seed_large_test_data.sql
+--
+-- Сначала enum-значения вне транзакции (PG не даёт использовать новый enum value в той же TX):
+DO $$ BEGIN
+    ALTER TYPE discount_type ADD VALUE 'FAKE_PERCENTAGE';
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$ BEGIN
+    ALTER TYPE discount_type ADD VALUE 'FAKE_FIXED';
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END $$;
 
 BEGIN;
+
+-- Подготовка схемы под filter_type (без alembic-миграции)
+DO $$ BEGIN
+    CREATE TYPE attribute_filter_type AS ENUM ('CHECKBOX', 'RANGE');
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END $$;
+
+ALTER TABLE attributes
+    ADD COLUMN IF NOT EXISTS filter_type attribute_filter_type NOT NULL DEFAULT 'CHECKBOX';
 
 TRUNCATE TABLE
     guest_session_favorites,
     guest_sessions,
     banners,
     measure_requests,
-    project_products,
-    project_images,
-    projects,
     reviews,
     product_attributes,
     attributes,
@@ -67,21 +87,22 @@ VALUES
 
 -- ------------------------------------------------------------
 -- ATTRIBUTES
+-- RANGE — числовые (слайдер), CHECKBOX — дискретные значения
 -- ------------------------------------------------------------
-INSERT INTO attributes (name, unit)
+INSERT INTO attributes (name, unit, filter_type)
 VALUES
-    ('Ширина', 'см'),
-    ('Высота', 'см'),
-    ('Глубина', 'см'),
-    ('Материал фасада', NULL),
-    ('Материал корпуса', NULL),
-    ('Цвет', NULL),
-    ('Фурнитура', NULL),
-    ('Количество модулей', 'шт'),
-    ('Толщина столешницы', 'мм'),
-    ('Стиль', NULL),
-    ('Гарантия', 'мес'),
-    ('Срок изготовления', 'дней');
+    ('Ширина', 'см', 'RANGE'::attribute_filter_type),
+    ('Высота', 'см', 'RANGE'::attribute_filter_type),
+    ('Глубина', 'см', 'RANGE'::attribute_filter_type),
+    ('Материал фасада', NULL, 'CHECKBOX'::attribute_filter_type),
+    ('Материал корпуса', NULL, 'CHECKBOX'::attribute_filter_type),
+    ('Цвет', NULL, 'CHECKBOX'::attribute_filter_type),
+    ('Фурнитура', NULL, 'CHECKBOX'::attribute_filter_type),
+    ('Количество модулей', 'шт', 'RANGE'::attribute_filter_type),
+    ('Толщина столешницы', 'мм', 'RANGE'::attribute_filter_type),
+    ('Стиль', NULL, 'CHECKBOX'::attribute_filter_type),
+    ('Гарантия', 'мес', 'RANGE'::attribute_filter_type),
+    ('Срок изготовления', 'дней', 'RANGE'::attribute_filter_type);
 
 -- ------------------------------------------------------------
 -- PRODUCTS
@@ -222,84 +243,6 @@ JOIN LATERAL generate_series(1, rp.review_count) AS gs(n) ON rp.review_count > 0
 JOIN users u ON u.id = 1 + ((rp.product_id * 37 + gs.n * 13) % 2000);
 
 -- ------------------------------------------------------------
--- PROJECTS
--- ------------------------------------------------------------
-INSERT INTO projects (name, description, location, created_at)
-SELECT
-    'Проект #' || g,
-    'Тестовый реализованный проект #' || g || ' для проверки витрины и карточек.',
-    (ARRAY['Вязники', 'Владимир', 'Ковров', 'Муром', 'Гусь-Хрустальный'])[1 + floor(random() * 5)::int],
-    NOW() - (random() * interval '900 days')
-FROM generate_series(1, 1200) AS g;
-
--- ------------------------------------------------------------
--- PROJECT IMAGES (по 2-5 изображений на проект)
--- ------------------------------------------------------------
-INSERT INTO project_images (project_id, image_url, is_main)
-SELECT
-    pr.id,
-    ip.url,
-    (i.img_index = 1)
-FROM projects pr
-CROSS JOIN LATERAL (
-    SELECT generate_series(1, 2 + floor(random() * 4)::int) AS img_index
-) AS i
-CROSS JOIN LATERAL (
-    SELECT url
-    FROM (
-        SELECT *
-        FROM unnest(
-            ARRAY[
-                'https://media.2x2tv.ru/content/images/size/w1440h1440/2024/10/Satoru_Gojo_arrives_on_the_battlefield_28Anime29-2.jpg',
-                'https://static.kinoafisha.info/k/articles/1200/upload/editor/image-20251125130603-1.jpg.webp',
-                'https://icdn.lenta.ru/images/2025/03/04/13/20250304135448840/detail_3226c506cc282f7188c2730bfc75013a.jpg',
-                'https://external-preview.redd.it/jujutsu-kaisen-gojo-satoru-blue-aura-live-wallpaper-v0-9XpIB_Gxut2AyJkjyNOGjJQrHUZIPcYLTxp3KRokD5I.jpg?auto=webp&s=28bb304bcbcea27063d9b4960ecb61ff39b341bc',
-                'https://cdn.ongaku.one/post_media/48dfdd16-7af6-11ee-a798-1649692e8fbe/max1000',
-                'https://photobooth.cdn.sports.ru/preset/message/6/ee/3e8089cdb4aecbc39b79c3fa79cab.webp?f=webp&q=90&s=2x&w=730',
-                'https://photobooth.cdn.sports.ru/preset/message/5/b9/f6d4f6f9a492dbec41815aad7f23f.jpeg?f=webp&q=90&s=2x&w=730',
-                'https://photobooth.cdn.sports.ru/preset/message/6/ae/8e35a1ac94e02ae62e25c76a1f90e.jpeg?f=webp&q=90&s=2x&w=730',
-                'https://preview.redd.it/aura-moments-from-gojo-what-did-i-miss-v0-pj5nreiycfhf1.png?width=1280&format=png&auto=webp&s=f8f6c268a21c9e4fd30015dad43a43212babaf64'
-            ]
-        ) WITH ORDINALITY AS t(url, idx)
-    ) pool
-    WHERE pool.idx = 1 + ((pr.id + i.img_index - 1) % 9)
-) AS ip;
-
--- ------------------------------------------------------------
--- PROJECT PRODUCTS (2-10 товаров для половины проектов, из первых 100 товаров)
--- ------------------------------------------------------------
-INSERT INTO project_products (project_id, product_id)
-SELECT
-    sp.project_id,
-    fp.product_id
-FROM (
-    SELECT
-        p.id AS project_id,
-        2 + ((p.id * 7) % 9) AS product_count,
-        1 + ((p.id * 13) % 100) AS start_idx
-    FROM (
-        SELECT
-            id,
-            row_number() OVER (ORDER BY id) AS rn,
-            count(*) OVER () AS total_count
-        FROM projects
-    ) p
-    WHERE p.rn <= p.total_count / 2
-) sp
-JOIN generate_series(0, 9) AS gs(step) ON gs.step < sp.product_count
-JOIN (
-    SELECT
-        pp.id AS product_id,
-        row_number() OVER (ORDER BY pp.id) AS rn
-    FROM (
-        SELECT id
-        FROM products
-        ORDER BY id
-        LIMIT 100
-    ) pp
-) fp ON fp.rn = 1 + ((sp.start_idx - 1 + gs.step) % 100);
-
--- ------------------------------------------------------------
 -- MEASURE REQUESTS
 -- ------------------------------------------------------------
 INSERT INTO measure_requests (full_name, phone, address, preferred_date, comment, status, created_at)
@@ -335,7 +278,7 @@ SELECT
     CASE
         WHEN g % 3 = 0 THEN '/catalog/kitchen'
         WHEN g % 3 = 1 THEN '/catalog/furniture'
-        ELSE '/projects'
+        ELSE '/catalog'
     END,
     g,
     (random() < 0.85)
@@ -404,7 +347,8 @@ FROM generate_series(1, 60) AS g;
             END,
             'PRODUCT'::discount_scope,
             CASE
-                WHEN v_has_campaigns AND p.rn <= 100 THEN (1 + floor(random() * 10)::int)
+                WHEN EXISTS (SELECT 1 FROM campaigns LIMIT 1) AND p.rn <= 100
+                    THEN (1 + floor(random() * (SELECT COUNT(*)::int FROM campaigns))::int)
                 ELSE NULL
             END,
             p.id,
@@ -423,5 +367,55 @@ FROM generate_series(1, 60) AS g;
             FROM products
             WHERE id % 2 = 0
         ) p;
+
+-- Фейковые скидки («было») на часть товаров — параллельно реальным
+INSERT INTO discounts (
+    name,
+    discount_type,
+    value,
+    scope,
+    campaign_id,
+    product_id,
+    category_id,
+    product_type,
+    start_date,
+    end_date,
+    is_active,
+    priority,
+    created_at,
+    updated_at
+)
+SELECT
+    'Фейковая наценка #' || p.id,
+    CASE
+        WHEN p.id % 3 = 0 THEN 'FAKE_FIXED'::discount_type
+        ELSE 'FAKE_PERCENTAGE'::discount_type
+    END,
+    CASE
+        WHEN p.id % 3 = 0 THEN (3000 + (p.id % 7) * 1000)::numeric(10, 2)
+        ELSE (8 + (p.id % 12))::numeric(10, 2)
+    END,
+    'PRODUCT'::discount_scope,
+    CASE
+        WHEN EXISTS (SELECT 1 FROM campaigns LIMIT 1) AND p.rn <= 50
+            THEN (1 + floor(random() * (SELECT COUNT(*)::int FROM campaigns))::int)
+        ELSE NULL
+    END,
+    p.id,
+    NULL,
+    NULL,
+    NOW() - interval '10 days',
+    NOW() + interval '60 days',
+    TRUE,
+    50,
+    NOW(),
+    NOW()
+FROM (
+    SELECT
+        id,
+        row_number() OVER (ORDER BY id) AS rn
+    FROM products
+    WHERE id % 4 = 0
+) p;
 
 COMMIT;

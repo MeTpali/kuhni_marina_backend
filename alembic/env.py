@@ -39,6 +39,13 @@ if config.config_file_name is not None:
 # for 'autogenerate' support
 target_metadata = Base.metadata
 
+
+def include_object(obj, name, type_, reflected, compare_to):
+    """Preserve retired portfolio tables until their data is explicitly migrated."""
+    if type_ == "table" and name in {"projects", "project_images", "project_products"}:
+        return False
+    return True
+
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
 # my_important_option = config.get_main_option("my_important_option")
@@ -61,6 +68,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        include_object=include_object,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         version_table_schema="hash_clash",
@@ -77,6 +85,7 @@ def do_run_migrations(connection):
     context.configure(
         connection=connection, 
         target_metadata=target_metadata,
+        include_object=include_object,
         version_table_schema="hash_clash",
         include_schemas=True,
     )

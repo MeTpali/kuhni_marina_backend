@@ -15,6 +15,9 @@ CREATE TYPE measure_request_status AS ENUM ('NEW', 'IN_PROGRESS', 'DONE', 'CANCE
 -- Статус отзыва
 CREATE TYPE review_status AS ENUM ('PENDING', 'APPROVED', 'DECLINED');
 
+-- Тип фильтра атрибута в каталоге
+CREATE TYPE attribute_filter_type AS ENUM ('CHECKBOX', 'RANGE');
+
 -- 2. Создание таблицы users
 CREATE TABLE users (
     id SERIAL PRIMARY KEY,
@@ -51,6 +54,7 @@ CREATE TABLE products (
     name TEXT NOT NULL,
     slug TEXT NOT NULL UNIQUE,
     description TEXT,
+    content_markdown TEXT,
     price NUMERIC(10, 2),
     is_new BOOLEAN NOT NULL DEFAULT FALSE,
     is_hit BOOLEAN NOT NULL DEFAULT FALSE,
@@ -78,7 +82,8 @@ CREATE INDEX idx_product_images_product_id ON product_images(product_id);
 CREATE TABLE attributes (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL,
-    unit TEXT
+    unit TEXT,
+    filter_type attribute_filter_type NOT NULL DEFAULT 'CHECKBOX'
 );
 
 -- 7. Создание таблицы product_attributes
@@ -107,35 +112,6 @@ CREATE TABLE reviews (
 CREATE INDEX idx_reviews_product_id ON reviews(product_id);
 CREATE INDEX idx_reviews_user_id ON reviews(user_id);
 CREATE INDEX idx_reviews_status ON reviews(status);
-
--- 9. Создание таблицы projects
-CREATE TABLE projects (
-    id SERIAL PRIMARY KEY,
-    name TEXT NOT NULL,
-    description TEXT,
-    location TEXT,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
--- 10. Создание таблицы project_images
-CREATE TABLE project_images (
-    id SERIAL PRIMARY KEY,
-    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    image_url TEXT NOT NULL,
-    is_main BOOLEAN NOT NULL DEFAULT FALSE
-);
-
-CREATE INDEX idx_project_images_project_id ON project_images(project_id);
-
--- 11. Создание таблицы project_products
-CREATE TABLE project_products (
-    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    PRIMARY KEY (project_id, product_id)
-);
-
-CREATE INDEX idx_project_products_project_id ON project_products(project_id);
-CREATE INDEX idx_project_products_product_id ON project_products(product_id);
 
 -- 12. Создание таблицы measure_requests
 CREATE TABLE measure_requests (

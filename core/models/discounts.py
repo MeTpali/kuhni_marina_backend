@@ -19,6 +19,24 @@ from .products import ProductType
 class DiscountType(str, enum.Enum):
     PERCENTAGE = "PERCENTAGE"  # Процентная скидка
     FIXED = "FIXED"            # Фиксированная сумма
+    FAKE_PERCENTAGE = "FAKE_PERCENTAGE"  # Фейковая «было» (+% к цене)
+    FAKE_FIXED = "FAKE_FIXED"            # Фейковая «было» (+фикс. сумма)
+
+
+REAL_DISCOUNT_TYPES = (DiscountType.PERCENTAGE, DiscountType.FIXED)
+FAKE_DISCOUNT_TYPES = (DiscountType.FAKE_PERCENTAGE, DiscountType.FAKE_FIXED)
+
+
+def is_fake_discount_type(discount_type: DiscountType | str) -> bool:
+    if isinstance(discount_type, str):
+        discount_type = DiscountType(discount_type)
+    return discount_type in FAKE_DISCOUNT_TYPES
+
+
+def is_real_discount_type(discount_type: DiscountType | str) -> bool:
+    if isinstance(discount_type, str):
+        discount_type = DiscountType(discount_type)
+    return discount_type in REAL_DISCOUNT_TYPES
 
 
 class DiscountScope(str, enum.Enum):

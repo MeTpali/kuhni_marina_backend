@@ -9,12 +9,12 @@ from core.utils.slug import generate_unique_slug
 
 
 class ProductAdmin(ModelView, model=Product):
-    name = "Продукт"
-    name_plural = "Продукты"
+    name = "Проект"
+    name_plural = "Проекты"
     icon = "fa-solid fa-box"
     column_list = [Product.id, Product.name, Product.slug, Product.category_id, Product.price, Product.type, Product.is_active, Product.created_at]
-    column_details_list = [Product.id, Product.name, Product.slug, Product.category_id, Product.description, Product.price, Product.is_new, Product.is_hit, Product.type, Product.is_active, Product.created_at, Product.updated_at, Product.discounts]
-    column_searchable_list = [Product.name, Product.slug, Product.description]
+    column_details_list = [Product.id, Product.name, Product.slug, Product.category_id, Product.description, Product.content_markdown, Product.price, Product.is_new, Product.is_hit, Product.type, Product.is_active, Product.created_at, Product.updated_at, Product.discounts]
+    column_searchable_list = [Product.name, Product.slug, Product.description, Product.content_markdown]
     column_sortable_list = [Product.id, Product.name, Product.price, Product.created_at]
     column_labels = {
         Product.id: "ID",
@@ -22,16 +22,17 @@ class ProductAdmin(ModelView, model=Product):
         Product.slug: "Slug",
         Product.category_id: "Категория",
         Product.description: "Описание",
-        Product.price: "Цена",
+        Product.content_markdown: "Контент (Markdown)",
+        Product.price: "Цена (необязательно)",
         Product.is_new: "Новинка",
-        Product.is_hit: "Хит продаж",
+        Product.is_hit: "Популярный проект",
         Product.type: "Тип",
         Product.is_active: "Активен",
         Product.created_at: "Дата создания",
         Product.updated_at: "Дата обновления",
         Product.discounts: "Скидки",
     }
-    form_columns = [Product.name, Product.category, Product.description, Product.price, Product.is_new, Product.is_hit, Product.type, Product.is_active]
+    form_columns = [Product.name, Product.category, Product.description, Product.content_markdown, Product.price, Product.is_new, Product.is_hit, Product.type, Product.is_active]
     form_ajax_refs = {
         "category": {
             "fields": ("name", "id"),

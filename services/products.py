@@ -13,11 +13,14 @@ from repositories.reviews import ReviewRepository
 from repositories.guest_session_favorites import GuestSessionFavoriteRepository
 from core.models.products import ProductType
 from core.models.categories import CategoryType
+from core.models.attributes import Attribute, AttributeFilterType
 from core.models.discounts import DiscountType
+from core.schemas.attributes import is_numeric_attribute_value
 from core.schemas.products import (
     ProductCreateRequest,
     ProductUpdateRequest,
     ProductResponse,
+    ProductDetailResponse,
     ProductListItemResponse,
     ProductCatalogResponse,
     ProductIdListResponse,
@@ -35,6 +38,7 @@ from core.schemas.products import (
     ProductFavoriteMutationResponse,
 )
 from core.schemas.categories import CategoryResponse
+from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
 
@@ -43,46 +47,128 @@ class ProductService:
     def __init__(self, repository: ProductRepository):
         self.repository = repository
 
+    async def _validate_product_attribute_values(self, attributes: List[dict]) -> None:
+        if not attributes:
+            return
+        for attr_data in attributes:
+            attr_id = attr_data.get("attribute_id")
+            value = attr_data.get("value")
+            if attr_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="У атрибута продукта должен быть attribute_id",
+                )
+            if value is None or not str(value).strip():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Значение атрибута не может быть пустым",
+                )
+            result = await self.repository.session.execute(
+                select(Attribute).where(Attribute.id == attr_id)
+            )
+            attribute = result.scalar_one_or_none()
+            if attribute is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Атрибут с id {attr_id} не найден",
+                )
+            filter_type = attribute.filter_type
+            if isinstance(filter_type, str):
+                filter_type = AttributeFilterType(filter_type)
+            cleaned = str(value).strip()
+            if filter_type == AttributeFilterType.RANGE and not is_numeric_attribute_value(cleaned):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Для атрибута «{attribute.name}» (range) значение должно быть числом "
+                        f"без единиц измерения, например: 2400"
+                    ),
+                )
+            attr_data["value"] = cleaned
+
     def _calculate_discount_info(
         self,
         price: Optional[Decimal],
-        discount_value: Decimal,
-        discount_type: DiscountType,
+        real_discount=None,
+        fake_discount=None,
     ) -> Optional[ProductDiscountInfo]:
         """
-        Вычислить информацию о скидке для продукта.
+        Собрать ProductDiscountInfo из независимых real и fake скидок.
+        price в БД не меняется; fake влияет только на display_price («было»).
         """
         if price is None or price <= 0:
             return None
+        if real_discount is None and fake_discount is None:
+            return None
 
-        # Убеждаемся, что discount_value это Decimal
-        if not isinstance(discount_value, Decimal):
-            discount_value = Decimal(str(discount_value))
+        if not isinstance(price, Decimal):
+            price = Decimal(str(price))
 
-        # Убеждаемся, что discount_type это Enum
-        if isinstance(discount_type, str):
-            discount_type = DiscountType(discount_type)
+        final_price = price
+        discount_percent: Optional[Decimal] = None
+        discount_amount: Optional[Decimal] = None
+        real_type: Optional[str] = None
 
-        if discount_type == DiscountType.PERCENTAGE:
-            # Процентная скидка
-            discount_percent = discount_value
-            discount_amount = price * (discount_value / Decimal(100))
-            final_price = price - discount_amount
-        else:
-            # Фиксированная скидка
-            discount_percent = (discount_value / price) * Decimal(100) if price > 0 else Decimal(0)
-            discount_amount = min(discount_value, price)  # Скидка не может быть больше цены
-            final_price = price - discount_amount
+        if real_discount is not None:
+            discount_type = real_discount.discount_type
+            if isinstance(discount_type, str):
+                discount_type = DiscountType(discount_type)
+            value = real_discount.value
+            if not isinstance(value, Decimal):
+                value = Decimal(str(value))
 
-        # Убеждаемся, что итоговая цена не отрицательная
-        if final_price < 0:
-            final_price = Decimal(0)
-            discount_amount = price
+            if discount_type == DiscountType.PERCENTAGE:
+                discount_percent = value
+                discount_amount = price * (value / Decimal(100))
+                final_price = price - discount_amount
+            else:
+                # FIXED
+                discount_amount = min(value, price)
+                discount_percent = (discount_amount / price) * Decimal(100) if price > 0 else Decimal(0)
+                final_price = price - discount_amount
+
+            if final_price < 0:
+                final_price = Decimal(0)
+                discount_amount = price
+                discount_percent = Decimal(100)
+
+            real_type = discount_type.value
+
+        display_price: Optional[Decimal] = None
+        is_fake = False
+        fake_type: Optional[str] = None
+
+        if fake_discount is not None:
+            discount_type = fake_discount.discount_type
+            if isinstance(discount_type, str):
+                discount_type = DiscountType(discount_type)
+            value = fake_discount.value
+            if not isinstance(value, Decimal):
+                value = Decimal(str(value))
+
+            if discount_type == DiscountType.FAKE_PERCENTAGE:
+                display_price = price * (Decimal(1) + value / Decimal(100))
+            else:
+                # FAKE_FIXED
+                display_price = price + value
+
+            is_fake = True
+            fake_type = discount_type.value
+
+            # Если реальной скидки нет — заполняем percent/amount для UI «скидки»
+            if real_discount is None and display_price > final_price:
+                discount_amount = display_price - final_price
+                discount_percent = (
+                    (discount_amount / display_price) * Decimal(100) if display_price > 0 else Decimal(0)
+                )
 
         return ProductDiscountInfo(
-            discount_percent=round(discount_percent, 2),
-            discount_amount=round(discount_amount, 2),
+            discount_percent=round(discount_percent, 2) if discount_percent is not None else None,
+            discount_amount=round(discount_amount, 2) if discount_amount is not None else None,
             final_price=round(final_price, 2),
+            display_price=round(display_price, 2) if display_price is not None else None,
+            is_fake=is_fake,
+            discount_type=real_type or fake_type,
         )
 
     async def _get_product_discount(
@@ -93,22 +179,19 @@ class ProductService:
         price: Optional[Decimal],
     ) -> Optional[ProductDiscountInfo]:
         """
-        Получить информацию о скидке для продукта.
+        Получить информацию о скидке для продукта (real + fake слоты).
         """
         if price is None or price <= 0:
             return None
 
         discount_repo = DiscountRepository(self.repository.session)
-        discount = await discount_repo.get_active_discount_for_product(
+        real, fake = await discount_repo.get_active_discounts_for_product(
             product_id=product_id,
             category_id=category_id,
             product_type=product_type,
         )
 
-        if discount is None:
-            return None
-
-        return self._calculate_discount_info(price, discount.value, discount.discount_type)
+        return self._calculate_discount_info(price, real_discount=real, fake_discount=fake)
 
     @staticmethod
     def _truncate_description(description: Optional[str], max_length: int = 150) -> Optional[str]:
@@ -119,6 +202,83 @@ class ProductService:
         if len(s) <= max_length:
             return s
         return s[:max_length].rstrip() + "..."
+
+    async def _build_product_response(
+        self,
+        product,
+        *,
+        message: str,
+        include_content_markdown: bool = False,
+    ) -> ProductResponse | ProductDetailResponse:
+        category_response = None
+        if product.category:
+            category_response = CategoryResponse(
+                id=product.category.id,
+                name=product.category.name,
+                slug=product.category.slug,
+                parent_id=product.category.parent_id,
+                type=product.category.type,
+                image_url=product.category.image_url,
+                is_active=product.category.is_active,
+                message=None,
+            )
+
+        attributes_response = []
+        if product.attributes:
+            for pa in product.attributes:
+                attributes_response.append(
+                    ProductAttributeResponse(
+                        attribute_id=pa.attribute_id,
+                        attribute_name=pa.attribute.name if pa.attribute else "",
+                        attribute_unit=pa.attribute.unit if pa.attribute else None,
+                        value=pa.value,
+                    )
+                )
+
+        images_response = []
+        if product.images:
+            for img in product.images:
+                images_response.append(
+                    ProductImageResponse(
+                        id=img.id,
+                        image_url=img.image_url,
+                        is_main=img.is_main,
+                    )
+                )
+
+        discount = await self._get_product_discount(
+            product_id=product.id,
+            category_id=product.category_id,
+            product_type=ProductType(product.type) if isinstance(product.type, str) else product.type,
+            price=product.price,
+        )
+
+        common = dict(
+            id=product.id,
+            name=product.name,
+            slug=product.slug,
+            category_id=product.category_id,
+            description=product.description,
+            price=product.price,
+            is_new=product.is_new,
+            is_hit=product.is_hit,
+            type=ProductType(product.type) if isinstance(product.type, str) else product.type,
+            category=category_response,
+            attributes=attributes_response,
+            images=images_response,
+            is_active=product.is_active,
+            created_at=product.created_at.isoformat() if product.created_at else None,
+            updated_at=product.updated_at.isoformat() if product.updated_at else None,
+            message=message,
+            discount=discount,
+        )
+
+        if include_content_markdown:
+            return ProductDetailResponse(
+                **common,
+                content_markdown=product.content_markdown,
+            )
+        return ProductResponse(**common)
 
     @staticmethod
     def _build_category_facet_tree(
@@ -209,6 +369,25 @@ class ProductService:
             )
         return items
 
+    async def get_catalog_items_by_ids(
+        self,
+        product_ids: List[int],
+        guest_session_id: Optional[UUID] = None,
+    ) -> List[ProductListItemResponse]:
+        """Карточки каталога по списку id (порядок сохраняется)."""
+        if not product_ids:
+            return []
+
+        products = await self.repository.get_products_by_ids_preserve_order(product_ids)
+        favorite_ids: Set[int] = set()
+        if guest_session_id and products:
+            fav_repo = GuestSessionFavoriteRepository(self.repository.session)
+            favorite_ids = await fav_repo.get_favorite_product_ids_among(
+                guest_session_id,
+                [p.id for p in products],
+            )
+        return await self._build_catalog_list_items(products, favorite_ids)
+
     async def get_product_catalog(
         self,
         page: int = 1,
@@ -283,17 +462,21 @@ class ProductService:
 
         categories_facet = self._build_category_facet_tree(categories_flat, facet_count_by_id)
         # Группируем атрибуты по attribute_id
-        attr_map: dict = {}
-        for attr_id, attr_name, unit, value, count in attribute_facet_rows:
-            if attr_id not in attr_map:
-                attr_map[attr_id] = AttributeFacetItem(
-                    attribute_id=attr_id,
-                    attribute_name=attr_name,
-                    unit=unit,
-                    values=[],
-                )
-            attr_map[attr_id].values.append(AttributeFacetValue(value=value, count=count))
-        attributes_facet = list(attr_map.values())
+        attributes_facet = [
+            AttributeFacetItem(
+                attribute_id=item["attribute_id"],
+                attribute_name=item["attribute_name"],
+                unit=item["unit"],
+                filter_type=item["filter_type"],
+                values=[
+                    AttributeFacetValue(value=v["value"], count=v["count"])
+                    for v in item.get("values", [])
+                ],
+                min=item.get("min"),
+                max=item.get("max"),
+            )
+            for item in attribute_facet_rows
+        ]
 
         facets = CatalogFacets(categories=categories_facet, attributes=attributes_facet)
 
@@ -456,7 +639,7 @@ class ProductService:
         limit: int = 10,
     ) -> ProductSearchSuggestionsResponse:
         """
-        Подсказки поиска для автодополнения: id, картинка (опционально),
+        Подсказки поиска для автодополнения: id, slug, картинка (опционально),
         описание не более 150 символов с троеточием, цена, скидка (опционально).
         """
         products = await self.repository.get_product_search_suggestions(
@@ -484,6 +667,7 @@ class ProductService:
             items.append(
                 ProductSuggestionItemResponse(
                     id=product.id,
+                    slug=product.slug,
                     name=product.name,
                     image=main_image,
                     description=self._truncate_description(product.description),
@@ -523,7 +707,7 @@ class ProductService:
         logger.info("Service: fetched %d product IDs", len(product_ids))
         return response
 
-    async def get_product_by_id(self, product_id: int) -> ProductResponse:
+    async def get_product_by_id(self, product_id: int) -> ProductDetailResponse:
         """
         Получить продукт по идентификатору с категорией, атрибутами и изображениями.
         """
@@ -536,72 +720,27 @@ class ProductService:
                 detail=f"Продукт с id {product_id} не найден",
             )
 
-        # Формируем ответ с вложенными объектами
-        category_response = None
-        if product.category:
-            category_response = CategoryResponse(
-                id=product.category.id,
-                name=product.category.name,
-                slug=product.category.slug,
-                parent_id=product.category.parent_id,
-                type=product.category.type,
-                image_url=product.category.image_url,
-                is_active=product.category.is_active,
-                message=None,
-            )
-
-        attributes_response = []
-        if product.attributes:
-            for pa in product.attributes:
-                attributes_response.append(
-                    ProductAttributeResponse(
-                        attribute_id=pa.attribute_id,
-                        attribute_name=pa.attribute.name if pa.attribute else "",
-                        attribute_unit=pa.attribute.unit if pa.attribute else None,
-                        value=pa.value,
-                    )
-                )
-
-        images_response = []
-        if product.images:
-            for img in product.images:
-                images_response.append(
-                    ProductImageResponse(
-                        id=img.id,
-                        image_url=img.image_url,
-                        is_main=img.is_main,
-                    )
-                )
-
-        # Вычисляем скидку
-        discount = await self._get_product_discount(
-            product_id=product.id,
-            category_id=product.category_id,
-            product_type=ProductType(product.type) if isinstance(product.type, str) else product.type,
-            price=product.price,
-        )
-
-        response = ProductResponse(
-            id=product.id,
-            name=product.name,
-            slug=product.slug,
-            category_id=product.category_id,
-            description=product.description,
-            price=product.price,
-            is_new=product.is_new,
-            is_hit=product.is_hit,
-            type=ProductType(product.type) if isinstance(product.type, str) else product.type,
-            category=category_response,
-            attributes=attributes_response,
-            images=images_response,
-            is_active=product.is_active,
-            created_at=product.created_at.isoformat() if product.created_at else None,
-            updated_at=product.updated_at.isoformat() if product.updated_at else None,
+        response = await self._build_product_response(
+            product,
             message="Продукт успешно найден",
-            discount=discount,
+            include_content_markdown=True,
         )
         logger.info("Service: product %s retrieved", product_id)
         return response
+
+    async def get_product_by_slug(self, slug: str) -> ProductDetailResponse:
+        """
+        Получить продукт по slug с категорией, атрибутами и изображениями.
+        """
+        logger.info("Service call: get_product_by_slug '%s'", slug)
+        product = await self.repository.get_product_by_slug(slug)
+        if not product:
+            logger.error("Product with slug '%s' not found", slug)
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Продукт со slug '{slug}' не найден",
+            )
+        return await self.get_product_by_id(product.id)
 
     async def create_product(self, request: ProductCreateRequest) -> ProductResponse:
         """
@@ -623,6 +762,8 @@ class ProductService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Категория с id {request.category_id} не найдена",
             )
+
+        await self._validate_product_attribute_values(request.attributes)
 
         product = await self.repository.create_product(request)
 
@@ -712,6 +853,9 @@ class ProductService:
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Категория с id {request.category_id} не найдена",
                 )
+
+        if request.attributes is not None:
+            await self._validate_product_attribute_values(request.attributes)
 
         product = await self.repository.update_product(product_id, request)
         if not product:

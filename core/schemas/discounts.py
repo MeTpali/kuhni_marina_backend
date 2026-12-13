@@ -21,8 +21,19 @@ class DiscountBase(BaseSchema):
     priority: int = 0
 
 
-class DiscountCreateRequest(DiscountBase):
+class DiscountCreateRequest(BaseSchema):
+    name: str
+    discount_type: DiscountType
+    value: Decimal
+    scope: DiscountScope
+    campaign_id: Optional[int] = None
+    product_id: Optional[int] = None
+    category_id: Optional[int] = None
+    product_type: Optional[ProductType] = None
+    start_date: Optional[datetime] = None
+    end_date: Optional[datetime] = None
     is_active: bool = True
+    priority: int = 0
 
 
 class DiscountUpdateRequest(BaseSchema):

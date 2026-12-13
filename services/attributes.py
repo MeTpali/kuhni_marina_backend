@@ -18,21 +18,23 @@ class AttributeService:
     def __init__(self, repository: AttributeRepository):
         self.repository = repository
 
+    @staticmethod
+    def _to_response(attribute, message: str | None = None) -> AttributeResponse:
+        return AttributeResponse(
+            id=attribute.id,
+            name=attribute.name,
+            unit=attribute.unit,
+            filter_type=attribute.filter_type,
+            message=message,
+        )
+
     async def get_all_attributes(self) -> AttributeListResponse:
         """
         Получить список всех атрибутов.
         """
         logger.info("Fetching all attributes via service")
         attributes = await self.repository.get_all_attributes()
-        items = [
-            AttributeResponse(
-                id=attribute.id,
-                name=attribute.name,
-                unit=attribute.unit,
-                message=None,
-            )
-            for attribute in attributes
-        ]
+        items = [self._to_response(attribute) for attribute in attributes]
 
         response = AttributeListResponse(
             items=items,
@@ -54,12 +56,7 @@ class AttributeService:
                 detail=f"Атрибут с id {attribute_id} не найден",
             )
 
-        response = AttributeResponse(
-            id=attribute.id,
-            name=attribute.name,
-            unit=attribute.unit,
-            message="Атрибут успешно найден",
-        )
+        response = self._to_response(attribute, message="Атрибут успешно найден")
         logger.info("Attribute with id %s successfully retrieved", attribute_id)
         return response
 
@@ -81,12 +78,7 @@ class AttributeService:
 
         attribute = await self.repository.create_attribute(request)
 
-        response = AttributeResponse(
-            id=attribute.id,
-            name=attribute.name,
-            unit=attribute.unit,
-            message="Атрибут успешно создан",
-        )
+        response = self._to_response(attribute, message="Атрибут успешно создан")
         logger.info("Attribute created with id %s via service", attribute.id)
         return response
 
@@ -115,12 +107,7 @@ class AttributeService:
                 detail=f"Атрибут с id {attribute_id} не найден",
             )
 
-        response = AttributeResponse(
-            id=attribute.id,
-            name=attribute.name,
-            unit=attribute.unit,
-            message="Атрибут успешно обновлен",
-        )
+        response = self._to_response(attribute, message="Атрибут успешно обновлен")
         logger.info("Attribute with id %s successfully updated via service", attribute_id)
         return response
 
@@ -143,4 +130,3 @@ class AttributeService:
         )
         logger.info("Attribute with id %s successfully deleted via service", attribute_id)
         return response
-

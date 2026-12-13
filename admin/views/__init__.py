@@ -11,12 +11,6 @@ from admin.views.measure_requests import MeasureRequestAdmin
 from admin.views.product_attributes import ProductAttributeAdmin
 from admin.views.product_images import BulkProductImagesAdmin, ProductImageAdmin
 from admin.views.products import ProductAdmin
-from admin.views.projects import (
-    BulkProjectImagesAdmin,
-    ProjectAdmin,
-    ProjectImageAdmin,
-    ProjectProductAdmin,
-)
 from admin.views.reviews import ReviewAdmin
 
 __all__ = [
@@ -25,7 +19,6 @@ __all__ = [
     "BackgroundImageAdmin",
     "BulkBackgroundImagesAdmin",
     "BulkProductImagesAdmin",
-    "BulkProjectImagesAdmin",
     "CategoryAdmin",
     "CampaignAdmin",
     "DiscountAdmin",
@@ -33,8 +26,5 @@ __all__ = [
     "ProductAdmin",
     "ProductAttributeAdmin",
     "ProductImageAdmin",
-    "ProjectAdmin",
-    "ProjectImageAdmin",
-    "ProjectProductAdmin",
     "ReviewAdmin",
 ]

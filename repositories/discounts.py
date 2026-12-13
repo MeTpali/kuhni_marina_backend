@@ -6,8 +6,13 @@ from sqlalchemy import select, func, and_, or_, desc, asc
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from core.models.discounts import Discount, DiscountType, DiscountScope
-from core.models.products import ProductType
+from core.activity import (
+    current_moment,
+    discount_is_effective_for_client_conditions,
+)
+from core.models.campaigns import Campaign
+from core.models.discounts import Discount, DiscountType, DiscountScope, REAL_DISCOUNT_TYPES, FAKE_DISCOUNT_TYPES
+from core.models.products import Product, ProductType
 from core.schemas.discounts import DiscountCreateRequest, DiscountUpdateRequest
 
 logger = logging.getLogger(__name__)
@@ -54,7 +59,10 @@ class DiscountRepository:
         conditions = []
 
         if not include_inactive:
-            conditions.append(Discount.is_active.is_(True))
+            now = current_moment()
+            query = query.outerjoin(Campaign, Campaign.id == Discount.campaign_id)
+            count_query = count_query.outerjoin(Campaign, Campaign.id == Discount.campaign_id)
+            conditions.append(discount_is_effective_for_client_conditions(now))
 
         if scope is not None:
             conditions.append(Discount.scope == scope)
@@ -133,7 +141,11 @@ class DiscountRepository:
             .where(Discount.id == discount_id)
         )
         if not include_inactive:
-            query = query.where(Discount.is_active.is_(True))
+            now = current_moment()
+            query = (
+                query.outerjoin(Campaign, Campaign.id == Discount.campaign_id)
+                .where(discount_is_effective_for_client_conditions(now))
+            )
 
         result = await self.session.execute(query)
         discount = result.scalar_one_or_none()
@@ -142,10 +154,13 @@ class DiscountRepository:
             logger.warning("Discount with id %s not found", discount_id)
         return discount
 
-    async def create_discount(self, request: DiscountCreateRequest) -> Discount:
-        """
-        Создать новую скидку.
-        """
+    async def create_discount(
+        self,
+        request: DiscountCreateRequest,
+        *,
+        start_date: datetime,
+        end_date: datetime,
+    ) -> Discount:
         logger.info("Creating discount with name '%s'", request.name)
 
         discount = Discount(
@@ -157,8 +172,8 @@ class DiscountRepository:
             product_id=request.product_id,
             category_id=request.category_id,
             product_type=request.product_type,
-            start_date=request.start_date,
-            end_date=request.end_date,
+            start_date=start_date,
+            end_date=end_date,
             is_active=request.is_active,
             priority=request.priority,
         )
@@ -174,10 +189,10 @@ class DiscountRepository:
         self,
         discount_id: int,
         request: DiscountUpdateRequest,
+        *,
+        start_date: datetime,
+        end_date: datetime,
     ) -> Optional[Discount]:
-        """
-        Обновить скидку по идентификатору.
-        """
         logger.info("Updating discount with id %s", discount_id)
         discount = await self.get_discount_by_id(discount_id, include_inactive=True)
         if discount is None:
@@ -200,10 +215,8 @@ class DiscountRepository:
             discount.category_id = request.category_id
         if request.product_type is not None:
             discount.product_type = request.product_type
-        if request.start_date is not None:
-            discount.start_date = request.start_date
-        if request.end_date is not None:
-            discount.end_date = request.end_date
+        discount.start_date = start_date
+        discount.end_date = end_date
         if request.is_active is not None:
             discount.is_active = request.is_active
         if request.priority is not None:
@@ -237,49 +250,76 @@ class DiscountRepository:
         category_id: int,
         product_type: ProductType,
         current_date: Optional[datetime] = None,
+        *,
+        discount_types: Optional[tuple] = None,
     ) -> Optional[Discount]:
         """
-        Получить активную скидку для продукта.
-        Учитывает скидки на продукт, категорию, тип продукта и все продукты.
-        Возвращает скидку с наивысшим приоритетом.
+        Получить активную скидку для продукта (победитель по priority).
+        По умолчанию — только реальные (PERCENTAGE/FIXED).
         """
         if current_date is None:
-            current_date = datetime.now()
+            current_date = current_moment()
+        if discount_types is None:
+            discount_types = REAL_DISCOUNT_TYPES
 
         logger.info(
-            "Fetching active discount for product_id=%s, category_id=%s, product_type=%s",
-            product_id, category_id, product_type
+            "Fetching active discount for product_id=%s, category_id=%s, product_type=%s, types=%s",
+            product_id, category_id, product_type, [t.value for t in discount_types]
         )
 
-        # Ищем все активные скидки, которые могут применяться к продукту
-        query = select(Discount).where(
-            and_(
-                Discount.is_active.is_(True),
-                Discount.start_date <= current_date,
-                Discount.end_date >= current_date,
-                or_(
-                    # Скидка на конкретный продукт
-                    and_(Discount.scope == DiscountScope.PRODUCT, Discount.product_id == product_id),
-                    # Скидка на категорию
-                    and_(Discount.scope == DiscountScope.CATEGORY, Discount.category_id == category_id),
-                    # Скидка на тип продукта
-                    and_(Discount.scope == DiscountScope.TYPE, Discount.product_type == product_type),
-                    # Скидка на все продукты
-                    Discount.scope == DiscountScope.ALL,
+        query = (
+            select(Discount)
+            .outerjoin(Campaign, Campaign.id == Discount.campaign_id)
+            .where(
+                and_(
+                    discount_is_effective_for_client_conditions(current_date),
+                    Discount.discount_type.in_(discount_types),
+                    or_(
+                        and_(Discount.scope == DiscountScope.PRODUCT, Discount.product_id == product_id),
+                        and_(Discount.scope == DiscountScope.CATEGORY, Discount.category_id == category_id),
+                        and_(Discount.scope == DiscountScope.TYPE, Discount.product_type == product_type),
+                        Discount.scope == DiscountScope.ALL,
+                    ),
                 )
             )
-        ).order_by(
-            desc(Discount.priority),
-            desc(Discount.created_at),
-            desc(Discount.id),  # детерминированный выбор при равных приоритетах/датах
-        ).limit(1)
+            .order_by(
+                desc(Discount.priority),
+                desc(Discount.created_at),
+                desc(Discount.id),
+            )
+            .limit(1)
+        )
 
         result = await self.session.execute(query)
         discount = result.scalars().first()
 
         if discount:
-            logger.info("Found active discount %s for product %s (priority: %s)", discount.id, product_id, discount.priority)
+            logger.info(
+                "Found active discount %s (%s) for product %s (priority: %s)",
+                discount.id, discount.discount_type, product_id, discount.priority,
+            )
         else:
-            logger.info("No active discount found for product %s", product_id)
+            logger.info("No active discount found for product %s (types=%s)", product_id, discount_types)
 
         return discount
+
+    async def get_active_discounts_for_product(
+        self,
+        product_id: int,
+        category_id: int,
+        product_type: ProductType,
+        current_date: Optional[datetime] = None,
+    ) -> tuple[Optional[Discount], Optional[Discount]]:
+        """Вернуть (real_discount, fake_discount) — независимые победители."""
+        if current_date is None:
+            current_date = current_moment()
+
+        real = await self.get_active_discount_for_product(
+            product_id, category_id, product_type, current_date,
+            discount_types=REAL_DISCOUNT_TYPES,
+        )
+        fake = await self.get_active_discount_for_product(
+            product_id, category_id, product_type, current_date,
+            discount_types=FAKE_DISCOUNT_TYPES,
+        )
+        return real, fake

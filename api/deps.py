@@ -12,9 +12,6 @@ from repositories.banners import BannerRepository
 from repositories.measure_requests import MeasureRequestRepository
 from repositories.product_attributes import ProductAttributeRepository
 from repositories.product_images import ProductImageRepository
-from repositories.project_products import ProjectProductRepository
-from repositories.project_images import ProjectImageRepository
-from repositories.projects import ProjectRepository
 from repositories.reviews import ReviewRepository
 from repositories.discounts import DiscountRepository
 from repositories.campaigns import CampaignRepository
@@ -27,9 +24,6 @@ from services.banners import BannerService
 from services.measure_requests import MeasureRequestService
 from services.product_attributes import ProductAttributeService
 from services.product_images import ProductImageService
-from services.project_products import ProjectProductService
-from services.project_images import ProjectImageService
-from services.projects import ProjectService
 from services.reviews import ReviewService
 from services.discounts import DiscountService
 from services.campaigns import CampaignService
@@ -131,28 +125,12 @@ async def get_product_image_service(
     return ProductImageService(product_image_repository)
 
 
-async def get_project_product_repository(
-    db: AsyncSession = Depends(get_async_session),
-) -> ProjectProductRepository:
-    return ProjectProductRepository(db)
 
 
-async def get_project_product_service(
-    project_product_repository: ProjectProductRepository = Depends(get_project_product_repository),
-) -> ProjectProductService:
-    return ProjectProductService(project_product_repository)
 
 
-async def get_project_image_repository(
-    db: AsyncSession = Depends(get_async_session),
-) -> ProjectImageRepository:
-    return ProjectImageRepository(db)
 
 
-async def get_project_image_service(
-    project_image_repository: ProjectImageRepository = Depends(get_project_image_repository),
-) -> ProjectImageService:
-    return ProjectImageService(project_image_repository)
 
 
 async def get_review_repository(
@@ -167,18 +145,8 @@ async def get_review_service(
     return ReviewService(review_repository)
 
 
-async def get_project_repository(
-    db: AsyncSession = Depends(get_async_session),
-) -> ProjectRepository:
-    return ProjectRepository(db)
 
 
-async def get_project_service(
-    project_repository: ProjectRepository = Depends(get_project_repository),
-    project_image_repository: ProjectImageRepository = Depends(get_project_image_repository),
-    project_product_repository: ProjectProductRepository = Depends(get_project_product_repository),
-) -> ProjectService:
-    return ProjectService(project_repository, project_image_repository, project_product_repository)
 
 
 async def get_discount_repository(
@@ -201,8 +169,9 @@ async def get_campaign_repository(
 
 async def get_campaign_service(
     campaign_repository: CampaignRepository = Depends(get_campaign_repository),
+    product_repository: ProductRepository = Depends(get_product_repository),
 ) -> CampaignService:
-    return CampaignService(campaign_repository)
+    return CampaignService(campaign_repository, product_repository)
 
 
 async def get_background_image_repository(

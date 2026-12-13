@@ -46,7 +46,12 @@ class DiscountAdmin(ModelView, model=Discount):
     }
     form_args = {
         "discount_type": {
-            "choices": [(disc_type.value, disc_type.name) for disc_type in DiscountType],
+            "choices": [
+                (DiscountType.PERCENTAGE.value, "Процент (реальная)"),
+                (DiscountType.FIXED.value, "Фикс. сумма (реальная)"),
+                (DiscountType.FAKE_PERCENTAGE.value, "Фейк % (было)"),
+                (DiscountType.FAKE_FIXED.value, "Фейк фикс. (было)"),
+            ],
         },
         "scope": {
             "choices": [(scope.value, scope.name) for scope in DiscountScope],

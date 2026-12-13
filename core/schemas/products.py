@@ -4,6 +4,7 @@ from decimal import Decimal
 from pydantic import Field, field_serializer
 
 from core.models.products import ProductType
+from core.models.attributes import AttributeFilterType
 from core.schemas.categories import CategoryResponse
 from .base import BaseSchema
 
@@ -32,12 +33,20 @@ class ProductImageResponse(BaseSchema):
 
 
 class ProductDiscountInfo(BaseSchema):
-    """Информация о скидке на продукт"""
-    discount_percent: Optional[Decimal] = None  # Процент скидки
-    discount_amount: Optional[Decimal] = None   # Величина скидки в деньгах
-    final_price: Optional[Decimal] = None       # Итоговая цена с учетом скидки
+    """
+    Информация о скидке на продукт.
+    final_price — цена для клиента (после реальной скидки или = price в БД).
+    display_price — зачёркнутая «было» от FAKE_* (если есть).
+    is_fake — True, если display_price сформирован фейковой скидкой.
+    """
+    discount_percent: Optional[Decimal] = None
+    discount_amount: Optional[Decimal] = None
+    final_price: Optional[Decimal] = None
+    display_price: Optional[Decimal] = None
+    is_fake: bool = False
+    discount_type: Optional[str] = None  # тип реальной скидки, либо FAKE_* если только fake
 
-    @field_serializer("discount_percent", "discount_amount", "final_price")
+    @field_serializer("discount_percent", "discount_amount", "final_price", "display_price")
     def _serialize_decimal_fields(self, value: Optional[Decimal]):
         return _decimal_to_json_string(value)
 
@@ -59,6 +68,7 @@ class ProductBase(BaseSchema):
 
 
 class ProductCreateRequest(ProductBase):
+    content_markdown: Optional[str] = None
     attributes: List[dict] = Field(default_factory=list)  # [{"attribute_id": int, "value": str}]
     images: List[dict] = Field(default_factory=list)  # [{"image_url": str, "is_main": bool}]
 
@@ -68,6 +78,7 @@ class ProductUpdateRequest(BaseSchema):
     slug: Optional[str] = None
     category_id: Optional[int] = None
     description: Optional[str] = None
+    content_markdown: Optional[str] = None
     price: Optional[Decimal] = None
     is_new: Optional[bool] = None
     is_hit: Optional[bool] = None
@@ -86,6 +97,11 @@ class ProductResponse(ProductBase):
     updated_at: Optional[str] = None
     message: Optional[str] = None
     discount: Optional[ProductDiscountInfo] = None
+
+
+class ProductDetailResponse(ProductResponse):
+    """Полная карточка продукта (GET /products/{id} и GET /products/slug/{slug})."""
+    content_markdown: Optional[str] = None
 
 
 class ProductListItemResponse(BaseSchema):
@@ -136,7 +152,14 @@ class AttributeFacetItem(BaseSchema):
     attribute_id: int
     attribute_name: str
     unit: Optional[str] = None
+    filter_type: AttributeFilterType = AttributeFilterType.CHECKBOX
     values: List[AttributeFacetValue] = Field(default_factory=list)
+    min: Optional[Decimal] = None
+    max: Optional[Decimal] = None
+
+    @field_serializer("min", "max")
+    def _serialize_range_bounds(self, value: Optional[Decimal]):
+        return _decimal_to_json_string(value)
 
 
 class CatalogFacets(BaseSchema):
@@ -185,8 +208,9 @@ class ProductFavoriteMutationResponse(BaseSchema):
 
 # Подсказки поиска (краткий элемент для автодополнения)
 class ProductSuggestionItemResponse(BaseSchema):
-    """Элемент подсказки поиска: id, наименование, картинка, описание до 150 символов, цена, скидка"""
+    """Элемент подсказки поиска: id, slug, наименование, картинка, описание до 150 символов, цена, скидка"""
     id: int
+    slug: str
     name: str
     image: Optional[str] = None
     description: Optional[str] = None  # не более 150 символов + "..."

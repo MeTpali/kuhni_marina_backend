@@ -10,6 +10,7 @@ from core.schemas.products import (
     ProductCreateRequest,
     ProductUpdateRequest,
     ProductResponse,
+    ProductDetailResponse,
     ProductCatalogResponse,
     ProductIdListResponse,
     ProductSearchSuggestionsResponse,
@@ -37,7 +38,11 @@ async def get_product_catalog(
     page_size: int = Query(20, ge=1, le=100, description="Размер страницы"),
     category_ids: Optional[List[int]] = Query(None, description="Фильтр по ID категорий"),
     attribute_filters: Optional[str] = Query(
-        None, description='Фильтр по атрибутам в формате JSON: [{"attribute_id": 1, "value": "значение"}]'
+        None,
+        description=(
+            'Фильтр по атрибутам JSON. Checkbox: [{"attribute_id": 1, "value": "МДФ"}]. '
+            'Range: [{"attribute_id": 2, "min": 2000, "max": 3500}]'
+        ),
     ),
     is_hit: Optional[bool] = Query(None, description="Фильтр по хитам продаж"),
     is_new: Optional[bool] = Query(None, description="Фильтр по новинкам"),
@@ -86,7 +91,11 @@ async def get_product_catalog(
 async def get_product_ids(
     category_ids: Optional[List[int]] = Query(None, description="Фильтр по ID категорий"),
     attribute_filters: Optional[str] = Query(
-        None, description='Фильтр по атрибутам в формате JSON: [{"attribute_id": 1, "value": "значение"}]'
+        None,
+        description=(
+            'Фильтр по атрибутам JSON. Checkbox: [{"attribute_id": 1, "value": "МДФ"}]. '
+            'Range: [{"attribute_id": 2, "min": 2000, "max": 3500}]'
+        ),
     ),
     product_service: ProductService = Depends(get_product_service),
 ):
@@ -123,7 +132,11 @@ async def get_product_hits(
     page_size: int = Query(20, ge=1, le=100, description="Размер страницы"),
     category_ids: Optional[List[int]] = Query(None, description="Фильтр по ID категорий"),
     attribute_filters: Optional[str] = Query(
-        None, description='Фильтр по атрибутам в формате JSON: [{"attribute_id": 1, "value": "значение"}]'
+        None,
+        description=(
+            'Фильтр по атрибутам JSON. Checkbox: [{"attribute_id": 1, "value": "МДФ"}]. '
+            'Range: [{"attribute_id": 2, "min": 2000, "max": 3500}]'
+        ),
     ),
     type: Optional[ProductType] = Query(None, description="Фильтр по типу продукта (KITCHEN, FURNITURE)"),
 ):
@@ -158,7 +171,11 @@ async def get_product_new(
     page_size: int = Query(20, ge=1, le=100, description="Размер страницы"),
     category_ids: Optional[List[int]] = Query(None, description="Фильтр по ID категорий"),
     attribute_filters: Optional[str] = Query(
-        None, description='Фильтр по атрибутам в формате JSON: [{"attribute_id": 1, "value": "значение"}]'
+        None,
+        description=(
+            'Фильтр по атрибутам JSON. Checkbox: [{"attribute_id": 1, "value": "МДФ"}]. '
+            'Range: [{"attribute_id": 2, "min": 2000, "max": 3500}]'
+        ),
     ),
     type: Optional[ProductType] = Query(None, description="Фильтр по типу продукта (KITCHEN, FURNITURE)"),
 ):
@@ -193,7 +210,11 @@ async def get_product_discounts(
     page_size: int = Query(20, ge=1, le=100, description="Размер страницы"),
     category_ids: Optional[List[int]] = Query(None, description="Фильтр по ID категорий"),
     attribute_filters: Optional[str] = Query(
-        None, description='Фильтр по атрибутам в формате JSON: [{"attribute_id": 1, "value": "значение"}]'
+        None,
+        description=(
+            'Фильтр по атрибутам JSON. Checkbox: [{"attribute_id": 1, "value": "МДФ"}]. '
+            'Range: [{"attribute_id": 2, "min": 2000, "max": 3500}]'
+        ),
     ),
     type: Optional[ProductType] = Query(None, description="Фильтр по типу продукта (KITCHEN, FURNITURE)"),
 ):
@@ -264,7 +285,7 @@ async def remove_product_from_favorites(
     "/search/suggestions",
     response_model=ProductSearchSuggestionsResponse,
     summary="Подсказки поиска",
-    description="Быстрые подсказки для автодополнения: id, картинка, описание до 150 символов, цена, скидка",
+    description="Быстрые подсказки для автодополнения: id, slug, картинка, описание до 150 символов, цена, скидка",
 )
 async def get_search_suggestions(
     text: str = Query(..., description="Текст поиска"),
@@ -275,7 +296,7 @@ async def get_search_suggestions(
     """
     Подсказки поиска для пользователя:
     - Текст поиска (обязательно), тип продукта (опционально), лимит (по умолчанию 10)
-    - Каждый элемент: id, картинка (опционально), описание не более 150 символов с троеточием, цена, скидка (опционально)
+    - Каждый элемент: id, slug, картинка (опционально), описание не более 150 символов с троеточием, цена, скидка (опционально)
     """
     return await product_service.get_search_suggestions(
         text=text,
@@ -285,10 +306,27 @@ async def get_search_suggestions(
 
 
 @router.get(
+    "/slug/{product_slug}",
+    response_model=ProductDetailResponse,
+    summary="Получить продукт по slug",
+    description="Возвращает продукт с категорией, атрибутами, изображениями и content_markdown по slug",
+    responses={
+        200: {"description": "Продукт найден"},
+        404: {"description": "Продукт не найден"},
+    },
+)
+async def get_product_by_slug(
+    product_slug: str,
+    product_service: ProductService = Depends(get_product_service),
+):
+    return await product_service.get_product_by_slug(product_slug)
+
+
+@router.get(
     "/{product_id}",
-    response_model=ProductResponse,
+    response_model=ProductDetailResponse,
     summary="Получить продукт по ID",
-    description="Возвращает продукт с категорией, атрибутами и изображениями",
+    description="Возвращает продукт с категорией, атрибутами, изображениями и content_markdown",
     responses={
         200: {"description": "Продукт найден"},
         404: {"description": "Продукт не найден"},
@@ -301,7 +339,7 @@ async def get_product_by_id(
     """
     Получить продукт по идентификатору:
     - Возвращает полную информацию о продукте
-    - Включает категорию, атрибуты и изображения
+    - Включает категорию, атрибуты, изображения и content_markdown (если задан)
     """
     return await product_service.get_product_by_id(product_id)
 

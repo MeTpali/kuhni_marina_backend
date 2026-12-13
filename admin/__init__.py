@@ -16,7 +16,6 @@ from admin.views import (
     BackgroundImageAdmin,
     BulkBackgroundImagesAdmin,
     BulkProductImagesAdmin,
-    BulkProjectImagesAdmin,
     CategoryAdmin,
     CampaignAdmin,
     DiscountAdmin,
@@ -24,9 +23,6 @@ from admin.views import (
     ProductAdmin,
     ProductAttributeAdmin,
     ProductImageAdmin,
-    ProjectAdmin,
-    ProjectImageAdmin,
-    ProjectProductAdmin,
     ReviewAdmin,
 )
 
@@ -55,10 +51,6 @@ def setup_admin(app: FastAPI) -> Admin:
     admin.add_view(BulkProductImagesAdmin)
     admin.add_view(ProductAttributeAdmin)
     admin.add_view(ReviewAdmin)
-    admin.add_view(ProjectAdmin)
-    admin.add_view(ProjectImageAdmin)
-    admin.add_view(BulkProjectImagesAdmin)
-    admin.add_view(ProjectProductAdmin)
     admin.add_view(BannerAdmin)
     admin.add_view(BackgroundImageAdmin)
     admin.add_view(BulkBackgroundImagesAdmin)

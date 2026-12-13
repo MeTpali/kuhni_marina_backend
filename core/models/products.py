@@ -34,6 +34,8 @@ class Product(Base):
     slug = Column(String, nullable=False, unique=True)
     # Описание
     description = Column(Text, nullable=True)
+    # Расширенное описание (Markdown)
+    content_markdown = Column(Text, nullable=True)
     # Цена
     price = Column(Numeric(10, 2), nullable=True)
     # Новинка
@@ -54,7 +56,6 @@ class Product(Base):
     images = relationship("ProductImage", back_populates="product", cascade="all, delete-orphan")
     attributes = relationship("ProductAttribute", back_populates="product", cascade="all, delete-orphan")
     reviews = relationship("Review", back_populates="product")
-    projects = relationship("ProjectProduct", back_populates="product")
     discounts = relationship("Discount", back_populates="product")
 
     def __repr__(self):

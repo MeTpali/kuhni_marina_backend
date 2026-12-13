@@ -26,6 +26,40 @@ class DiscountService:
     def __init__(self, repository: DiscountRepository):
         self.repository = repository
 
+    async def _get_campaign_or_404(self, campaign_id: int) -> Campaign:
+        result = await self.repository.session.execute(
+            select(Campaign).where(Campaign.id == campaign_id)
+        )
+        campaign = result.scalar_one_or_none()
+        if campaign is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Акция с id {campaign_id} не найдена",
+            )
+        return campaign
+
+    async def _resolve_discount_dates(
+        self,
+        *,
+        campaign_id: Optional[int],
+        request_start: Optional[datetime],
+        request_end: Optional[datetime],
+        existing_start: Optional[datetime] = None,
+        existing_end: Optional[datetime] = None,
+    ) -> tuple[datetime, datetime]:
+        if campaign_id is not None:
+            campaign = await self._get_campaign_or_404(campaign_id)
+            return campaign.start_date, campaign.end_date
+
+        start_date = request_start if request_start is not None else existing_start
+        end_date = request_end if request_end is not None else existing_end
+        if start_date is None or end_date is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Для скидки без акции необходимо указать start_date и end_date",
+            )
+        return start_date, end_date
+
     async def get_discounts(
         self,
         page: int = 1,
@@ -153,8 +187,13 @@ class DiscountService:
         """
         logger.info("Service call: create_discount name=%s", request.name)
 
-        # Валидация данных
-        if request.start_date >= request.end_date:
+        start_date, end_date = await self._resolve_discount_dates(
+            campaign_id=request.campaign_id,
+            request_start=request.start_date,
+            request_end=request.end_date,
+        )
+
+        if start_date >= end_date:
             logger.error("Invalid date range: start_date >= end_date")
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -168,7 +207,10 @@ class DiscountService:
                 detail="Значение скидки должно быть больше нуля",
             )
 
-        if request.discount_type == DiscountType.PERCENTAGE and request.value > 100:
+        if request.discount_type in (
+            DiscountType.PERCENTAGE,
+            DiscountType.FAKE_PERCENTAGE,
+        ) and request.value > 100:
             logger.error("Invalid percentage: %s", request.value)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -197,17 +239,11 @@ class DiscountService:
                 detail="Для скидки на тип продукта необходимо указать product_type",
             )
 
-        if request.campaign_id is not None:
-            campaign_result = await self.repository.session.execute(
-                select(Campaign.id).where(Campaign.id == request.campaign_id)
-            )
-            if campaign_result.scalar_one_or_none() is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Акция с id {request.campaign_id} не найдена",
-                )
-
-        discount = await self.repository.create_discount(request)
+        discount = await self.repository.create_discount(
+            request,
+            start_date=start_date,
+            end_date=end_date,
+        )
 
         response = DiscountResponse(
             id=discount.id,
@@ -256,8 +292,18 @@ class DiscountService:
             )
 
         # Валидация данных
-        start_date = request.start_date if request.start_date is not None else discount.start_date
-        end_date = request.end_date if request.end_date is not None else discount.end_date
+        campaign_id = (
+            request.campaign_id
+            if request.campaign_id is not None
+            else discount.campaign_id
+        )
+        start_date, end_date = await self._resolve_discount_dates(
+            campaign_id=campaign_id,
+            request_start=request.start_date,
+            request_end=request.end_date,
+            existing_start=discount.start_date,
+            existing_end=discount.end_date,
+        )
 
         if start_date >= end_date:
             logger.error("Invalid date range: start_date >= end_date")
@@ -268,6 +314,8 @@ class DiscountService:
 
         value = request.value if request.value is not None else discount.value
         discount_type = request.discount_type if request.discount_type is not None else discount.discount_type
+        if isinstance(discount_type, str):
+            discount_type = DiscountType(discount_type)
 
         if value is not None and value <= 0:
             logger.error("Invalid discount value: %s", value)
@@ -276,7 +324,7 @@ class DiscountService:
                 detail="Значение скидки должно быть больше нуля",
             )
 
-        if discount_type == DiscountType.PERCENTAGE and value is not None and value > 100:
+        if discount_type in (DiscountType.PERCENTAGE, DiscountType.FAKE_PERCENTAGE) and value is not None and value > 100:
             logger.error("Invalid percentage: %s", value)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -310,17 +358,12 @@ class DiscountService:
                 detail="Для скидки на тип продукта необходимо указать product_type",
             )
 
-        if request.campaign_id is not None:
-            campaign_result = await self.repository.session.execute(
-                select(Campaign.id).where(Campaign.id == request.campaign_id)
-            )
-            if campaign_result.scalar_one_or_none() is None:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Акция с id {request.campaign_id} не найдена",
-                )
-
-        updated_discount = await self.repository.update_discount(discount_id, request)
+        updated_discount = await self.repository.update_discount(
+            discount_id,
+            request,
+            start_date=start_date,
+            end_date=end_date,
+        )
         if not updated_discount:
             logger.error("Failed to update discount %s", discount_id)
             raise HTTPException(

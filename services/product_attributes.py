@@ -1,8 +1,11 @@
 import logging
 
 from fastapi import HTTPException, status
+from sqlalchemy import select
 
 from repositories.product_attributes import ProductAttributeRepository
+from core.models.attributes import Attribute, AttributeFilterType
+from core.schemas.attributes import is_numeric_attribute_value
 from core.schemas.product_attributes import (
     ProductAttributeCreateRequest,
     ProductAttributeUpdateRequest,
@@ -16,6 +19,38 @@ logger = logging.getLogger(__name__)
 class ProductAttributeService:
     def __init__(self, repository: ProductAttributeRepository):
         self.repository = repository
+
+    async def _validate_value_for_attribute(self, attribute_id: int, value: str) -> str:
+        result = await self.repository.session.execute(
+            select(Attribute).where(Attribute.id == attribute_id)
+        )
+        attribute = result.scalar_one_or_none()
+        if attribute is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Атрибут с id {attribute_id} не найден",
+            )
+
+        cleaned = value.strip()
+        if not cleaned:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Значение атрибута не может быть пустым",
+            )
+
+        filter_type = attribute.filter_type
+        if isinstance(filter_type, str):
+            filter_type = AttributeFilterType(filter_type)
+
+        if filter_type == AttributeFilterType.RANGE and not is_numeric_attribute_value(cleaned):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Для атрибута «{attribute.name}» (range) значение должно быть числом "
+                    f"без единиц измерения, например: 2400"
+                ),
+            )
+        return cleaned
 
     async def get_all_product_attributes(self) -> ProductAttributeListResponse:
         """
@@ -73,12 +108,8 @@ class ProductAttributeService:
         """
         logger.info("Creating product attribute via service for product_id %s and attribute_id %s", request.product_id, request.attribute_id)
 
-        if len(request.value.strip()) < 1:
-            logger.error("Product attribute value too short: '%s'", request.value)
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Значение атрибута не может быть пустым",
-            )
+        cleaned_value = await self._validate_value_for_attribute(request.attribute_id, request.value)
+        request.value = cleaned_value
 
         # Проверяем, не существует ли уже такой атрибут продукта
         existing = await self.repository.get_product_attribute_by_id(request.product_id, request.attribute_id)
@@ -111,12 +142,8 @@ class ProductAttributeService:
         """
         logger.info("Updating product attribute via service with product_id %s and attribute_id %s", product_id, attribute_id)
 
-        if len(request.value.strip()) < 1:
-            logger.error("Product attribute value too short: '%s'", request.value)
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Значение атрибута не может быть пустым",
-            )
+        cleaned_value = await self._validate_value_for_attribute(attribute_id, request.value)
+        request.value = cleaned_value
 
         product_attribute = await self.repository.update_product_attribute(product_id, attribute_id, request)
         if not product_attribute:
@@ -134,4 +161,3 @@ class ProductAttributeService:
         )
         logger.info("Product attribute with product_id %s and attribute_id %s successfully updated via service", product_id, attribute_id)
         return response
-
